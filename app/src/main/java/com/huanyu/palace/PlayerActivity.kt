@@ -1,5 +1,6 @@
 package com.huanyu.palace
 
+import android.app.Activity
 import android.graphics.Color
 import android.media.MediaPlayer
 import android.net.Uri
@@ -11,10 +12,9 @@ import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
 import kotlin.random.Random
 
-class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
+class PlayerActivity : Activity(), SurfaceHolder.Callback {
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var tvTitle: TextView
@@ -135,7 +135,6 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         root.addView(sideBar)
 
-        // 上下滑动切视频 / 单击暂停播放
         var downY = 0f
         root.setOnTouchListener { _, ev ->
             when (ev.action) {
@@ -258,11 +257,9 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         mp?.setDisplay(holder)
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+    override fun surfaceChanged(holder: SurfaceHolder, width: Int, height: Int, format: Int) {}
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        surfaceReady = false
-    }
+    override fun surfaceDestroyed(holder: SurfaceHolder) {}
 
     override fun onDestroy() {
         super.onDestroy()
