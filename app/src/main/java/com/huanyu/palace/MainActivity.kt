@@ -230,9 +230,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val finalList = if (preferred.isNotEmpty()) preferred else list
+            val finalList = (if (preferred.isNotEmpty()) preferred else list).toMutableList()
 
-            // 每次打开 App 随机排列
+// 每次打开 App 随机排列
             finalList.shuffle()
 
             mainHandler.post {
