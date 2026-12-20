@@ -1,6 +1,7 @@
 package com.huanyu.palace
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,10 +22,8 @@ import android.text.TextWatcher
 import android.util.LruCache
 import android.util.Size
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.*
-import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
@@ -38,7 +37,7 @@ data class VideoItem(
     val sizeBytes: Long
 )
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private val executor = Executors.newFixedThreadPool(4)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -52,7 +51,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var searchBox: EditText
     private lateinit var grid: RecyclerView
 
-    // 优先扫描这些文件夹关键词；找不到时自动回退显示全手机视频
     private val folderKeywords = listOf("莎莉士", "six", "欢愉")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -214,7 +212,6 @@ class MainActivity : AppCompatActivity() {
                     val dur = c.getLong(durIdx)
                     val size = c.getLong(sizeIdx)
                     val path = c.getString(dataIdx) ?: ""
-                    val rel = if (relIdx >= 0) c.getString(relIdx) ?: "" else ""
                     val uri = ContentUris.withAppendedId(
                         MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id
                     )
@@ -231,8 +228,6 @@ class MainActivity : AppCompatActivity() {
             }
 
             val finalList = (if (preferred.isNotEmpty()) preferred else list).toMutableList()
-
-// 每次打开 App 随机排列
             finalList.shuffle()
 
             mainHandler.post {
