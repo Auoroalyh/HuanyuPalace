@@ -1,30 +1,35 @@
 
 
+
 package com.huanyu.palace
 
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
-import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.LruCache
 import android.util.Size
-import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
-import android.widget.*
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.documentfile.provider.DocumentFile
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
-import kotlin.random.Random
 
 data class VideoItem(
     val uri: Uri,
@@ -34,133 +39,108 @@ data class VideoItem(
     val sizeBytes: Long
 )
 
-class MainActivity : Activity() {
+class MainActivity : AppCompatActivity() {
 
-    private val executor = Executors.newFixedThreadPool(4)
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val thumbCache = LruCache<String, Bitmap>(80)
+    private lateinit var recyclerView: RecyclerView
+    private lateinit var adapter: VideoAdapter
+    private lateinit var searchInput: EditText
 
     private val allVideos = mutableListOf<VideoItem>()
     private val shownVideos = mutableListOf<VideoItem>()
 
-    private lateinit var adapter: VideoAdapter
-    private lateinit var statsText: TextView
-    private lateinit var searchBox: EditText
-    private lateinit var grid: RecyclerView
+    private val executor = Executors.newFixedThreadPool(4)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val folderKeywords = listOf("莎莉士", "six", "欢愉")
+    private val thumbCache =
+        object : LruCache<String, Bitmap>(30 * 1024 * 1024) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int {
+                return bitmap.byteCount
+            }
+        }
 
-    private val prefsName = "video_folder"
-    private val treeUriKey = "tree_uri"
-    private val pickFolderRequest = 200
+    private val prefs by lazy {
+        getSharedPreferences("video_folder", MODE_PRIVATE)
+    }
+
+    companion object {
+        private const val REQUEST_FOLDER = 200
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        window.statusBarColor = Color.parseColor("#0b0b0e")
-        window.navigationBarColor = Color.parseColor("#0b0b0e")
-
-        buildUi()
+        createLayout()
         loadSavedFolderOrChoose()
     }
 
-    private fun dp(v: Int): Int =
-        (v * resources.displayMetrics.density).toInt()
-
-    private fun buildUi() {
+    private fun createLayout() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0b0b0e"))
-            setPadding(dp(16), dp(18), dp(16), dp(10))
+            setPadding(12, 12, 12, 12)
+            setBackgroundColor(0xFF100D18.toInt())
         }
 
-        val title = TextView(this).apply {
-            text = "欢愉之环"
-            textSize = 22f
-            setTextColor(Color.parseColor("#ffb6c1"))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(0, 0, 0, dp(12))
-        }
-        root.addView(title)
-
-        val toolbar = LinearLayout(this).apply {
+        val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
         }
 
-        searchBox = EditText(this).apply {
-            hint = "🔍 搜索视频..."
-            setHintTextColor(Color.parseColor("#6b5a77"))
-            setTextColor(Color.parseColor("#f0eef5"))
-            textSize = 14f
-            setSingleLine()
-
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#17171c"))
-                setStroke(dp(1), Color.parseColor("#2e1e2e"))
-                cornerRadius = dp(20).toFloat()
-            }
-
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+        val folderButton = Button(this).apply {
+            text = "选择视频文件夹"
+            setOnClickListener { chooseFolder() }
         }
 
-        val searchLp = LinearLayout.LayoutParams(
-            0,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            1f
+        val randomButton = Button(this).apply {
+            text = "随机播放"
+            setOnClickListener { playRandom() }
+        }
+
+        topBar.addView(
+            folderButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        searchLp.marginEnd = dp(8)
-        toolbar.addView(searchBox, searchLp)
 
-        val folderBtn = Button(this).apply {
-            text = "📁"
-            textSize = 13f
-            setOnClickListener {
-                chooseVideoFolder()
-            }
+        topBar.addView(
+            randomButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        searchInput = EditText(this).apply {
+            hint = "搜索视频名称"
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFFAAAAAA.toInt())
+
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?,
+                    start: Int,
+                    count: Int,
+                    after: Int
+                ) {}
+
+                override fun onTextChanged(
+                    s: CharSequence?,
+                    start: Int,
+                    before: Int,
+                    count: Int
+                ) {
+                    filterVideos(s?.toString().orEmpty())
+                }
+
+                override fun afterTextChanged(s: Editable?) {}
+            })
         }
-        toolbar.addView(folderBtn)
 
-        val randomBtn = Button(this).apply {
-            text = "🎲 随机"
-            textSize = 13f
-            setTextColor(Color.parseColor("#ffb6c1"))
-
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1f1a24"))
-                setStroke(dp(1), Color.parseColor("#ff69b4"))
-                cornerRadius = dp(20).toFloat()
-            }
-
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener {
-                openRandomPlayer()
-            }
-        }
-        toolbar.addView(randomBtn)
-
-        root.addView(toolbar)
-
-        statsText = TextView(this).apply {
-            text = "等待选择视频文件夹..."
-            textSize = 12f
-            setTextColor(Color.parseColor("#a88bb9"))
-            setPadding(dp(4), dp(8), 0, dp(8))
-        }
-        root.addView(statsText)
-
-        grid = RecyclerView(this).apply {
+        recyclerView = RecyclerView(this).apply {
             layoutManager = GridLayoutManager(this@MainActivity, 2)
-            setBackgroundColor(Color.TRANSPARENT)
-            clipToPadding = false
-            setPadding(0, dp(4), 0, dp(20))
         }
 
         adapter = VideoAdapter()
-        grid.adapter = adapter
+        recyclerView.adapter = adapter
+
+        root.addView(topBar)
+        root.addView(searchInput)
 
         root.addView(
-            grid,
+            recyclerView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
@@ -169,36 +149,20 @@ class MainActivity : Activity() {
         )
 
         setContentView(root)
-
-        searchBox.addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(s: Editable?) {
-                filterVideos(s?.toString().orEmpty())
-            }
-
-            override fun beforeTextChanged(
-                s: CharSequence?,
-                start: Int,
-                count: Int,
-                after: Int
-            ) {}
-
-            override fun onTextChanged(
-                s: CharSequence?,
-                start: Int,
-                before: Int,
-                count: Int
-            ) {}
-        })
     }
 
-    // 选择视频文件夹
-    private fun chooseVideoFolder() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-        startActivityForResult(intent, pickFolderRequest)
+    private fun chooseFolder() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+        }
+
+        startActivityForResult(intent, REQUEST_FOLDER)
     }
 
-    // 接收文件夹授权
-    @Deprecated("使用文件夹选择器返回结果")
+    @Deprecated("Deprecated in Android API")
     override fun onActivityResult(
         requestCode: Int,
         resultCode: Int,
@@ -206,190 +170,127 @@ class MainActivity : Activity() {
     ) {
         super.onActivityResult(requestCode, resultCode, data)
 
-        if (requestCode == pickFolderRequest &&
-            resultCode == RESULT_OK
+        if (requestCode == REQUEST_FOLDER &&
+            resultCode == Activity.RESULT_OK
         ) {
             val uri = data?.data ?: return
 
-            val flags = data.flags and (
+            val takeFlags = data.flags and (
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
 
             try {
                 contentResolver.takePersistableUriPermission(
                     uri,
-                    flags
+                    takeFlags
                 )
-
-                getSharedPreferences(prefsName, MODE_PRIVATE)
-                    .edit()
-                    .putString(treeUriKey, uri.toString())
-                    .apply()
-
-                scanVideosFromFolder(uri)
-
-            } catch (e: Exception) {
-                statsText.text = "文件夹授权失败：${e.message}"
+            } catch (_: Exception) {
             }
+
+            prefs.edit()
+                .putString("tree_uri", uri.toString())
+                .apply()
+
+            scanVideosFromFolder(uri)
         }
     }
 
-    // 读取上次保存的文件夹
     private fun loadSavedFolderOrChoose() {
-        val saved = getSharedPreferences(
-            prefsName,
-            MODE_PRIVATE
-        ).getString(treeUriKey, null)
+        val saved = prefs.getString("tree_uri", null)
 
-        if (saved == null) {
-            chooseVideoFolder()
+        if (saved.isNullOrEmpty()) {
+            chooseFolder()
             return
         }
 
         try {
             scanVideosFromFolder(Uri.parse(saved))
-        } catch (e: Exception) {
-            chooseVideoFolder()
+        } catch (_: Exception) {
+            chooseFolder()
         }
     }
 
-    // 扫描选择的目录及其子目录
     private fun scanVideosFromFolder(treeUri: Uri) {
-        statsText.text = "正在扫描视频文件夹..."
+        Toast.makeText(this, "正在扫描视频…", Toast.LENGTH_SHORT).show()
 
         executor.execute {
-            val list = mutableListOf<VideoItem>()
-            val visited = mutableSetOf<String>()
-
-            fun scanDirectory(documentId: String, depth: Int) {
-                if (depth > 10 || !visited.add(documentId)) return
-
-                val childrenUri =
-                    DocumentsContract.buildChildDocumentsUriUsingTree(
-                        treeUri,
-                        documentId
-                    )
-
-                val projection = arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    DocumentsContract.Document.COLUMN_SIZE
-                )
-
-                contentResolver.query(
-                    childrenUri,
-                    projection,
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-
-                    val idIndex = cursor.getColumnIndex(
-                        DocumentsContract.Document.COLUMN_DOCUMENT_ID
-                    )
-                    val nameIndex = cursor.getColumnIndex(
-                        DocumentsContract.Document.COLUMN_DISPLAY_NAME
-                    )
-                    val mimeIndex = cursor.getColumnIndex(
-                        DocumentsContract.Document.COLUMN_MIME_TYPE
-                    )
-                    val sizeIndex = cursor.getColumnIndex(
-                        DocumentsContract.Document.COLUMN_SIZE
-                    )
-
-                    while (cursor.moveToNext()) {
-                        val id = cursor.getString(idIndex) ?: continue
-                        val name = cursor.getString(nameIndex) ?: continue
-                        val mime = cursor.getString(mimeIndex) ?: ""
-
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            scanDirectory(id, depth + 1)
-                            continue
-                        }
-
-                        if (!name.endsWith(".mp4", ignoreCase = true)) {
-                            continue
-                        }
-
-                        if (mime.isNotEmpty() && !mime.startsWith("video/")) {
-                            continue
-                        }
-
-                        val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
-                            cursor.getLong(sizeIndex)
-                        } else {
-                            0L
-                        }
-
-                        val videoUri =
-                            DocumentsContract.buildDocumentUriUsingTree(
-                                treeUri,
-                                id
-                            )
-
-                        val path = "$documentId/$name"
-
-                        val duration = getVideoDuration(videoUri)
-
-                        list.add(
-                            VideoItem(
-                                uri = videoUri,
-                                path = path,
-                                name = name,
-                                durationMs = duration,
-                                sizeBytes = size
-                            )
-                        )
-                    }
-                }
-            }
+            val found = mutableListOf<VideoItem>()
 
             try {
-                val rootId = DocumentsContract.getTreeDocumentId(treeUri)
-                scanDirectory(rootId, 0)
+                val root = DocumentFile.fromTreeUri(this, treeUri)
 
-                val preferred = list.filter { video ->
-                    folderKeywords.any { keyword ->
-                        video.path.contains(keyword, ignoreCase = true) ||
-                        video.name.contains(keyword, ignoreCase = true)
-                    }
+                if (root != null && root.exists()) {
+                    scanDirectory(root, found, "", 0)
                 }
+            } catch (_: Exception) {
+            }
 
-                val finalList = (
-                    if (preferred.isNotEmpty()) preferred else list
-                ).toMutableList()
+            mainHandler.post {
+                allVideos.clear()
+                allVideos.addAll(found)
 
-                finalList.shuffle()
+                filterVideos(searchInput.text.toString())
 
-                mainHandler.post {
-                    allVideos.clear()
-                    allVideos.addAll(finalList)
-
-                    shownVideos.clear()
-                    shownVideos.addAll(finalList)
-
-                    adapter.notifyDataSetChanged()
-
-                    statsText.text =
-                        "共 ${finalList.size} 个视频 · 每次打开随机排列"
-
-                    if (finalList.isEmpty()) {
-                        statsText.text = "没有找到 MP4 视频，请检查文件夹"
-                    }
-                }
-
-            } catch (e: Exception) {
-                mainHandler.post {
-                    statsText.text = "扫描失败：${e.message}"
-                }
+                Toast.makeText(
+                    this,
+                    "扫描完成，共找到 ${found.size} 个视频",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
 
-    // 读取视频时长
-    private fun getVideoDuration(uri: Uri): Long {
+    private fun scanDirectory(
+        directory: DocumentFile,
+        result: MutableList<VideoItem>,
+        parentPath: String,
+        depth: Int
+    ) {
+        if (depth > 10) return
+
+        val children = try {
+            directory.listFiles()
+        } catch (_: Exception) {
+            return
+        }
+
+        for (file in children) {
+            try {
+                val name = file.name ?: continue
+                val relativePath = if (parentPath.isEmpty()) {
+                    name
+                } else {
+                    "$parentPath/$name"
+                }
+
+                if (file.isDirectory) {
+                    scanDirectory(
+                        file,
+                        result,
+                        relativePath,
+                        depth + 1
+                    )
+                } else if (
+                    file.isFile &&
+                    name.endsWith(".mp4", ignoreCase = true)
+                ) {
+                    result.add(
+                        VideoItem(
+                            uri = file.uri,
+                            path = relativePath,
+                            name = name,
+                            durationMs = getDuration(file.uri),
+                            sizeBytes = file.length()
+                        )
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun getDuration(uri: Uri): Long {
         val retriever = MediaMetadataRetriever()
 
         return try {
@@ -398,8 +299,7 @@ class MainActivity : Activity() {
             retriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_DURATION
             )?.toLongOrNull() ?: 0L
-
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             0L
         } finally {
             try {
@@ -409,304 +309,186 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun filterVideos(keyword: String) {
-        val k = keyword.trim().lowercase()
+    private fun filterVideos(query: String) {
+        val keyword = query.trim().lowercase()
 
         shownVideos.clear()
 
-        if (k.isEmpty()) {
+        if (keyword.isEmpty()) {
             shownVideos.addAll(allVideos)
         } else {
             shownVideos.addAll(
                 allVideos.filter {
-                    it.name.lowercase().contains(k) ||
-                    it.path.lowercase().contains(k)
+                    it.name.lowercase().contains(keyword) ||
+                        it.path.lowercase().contains(keyword)
                 }
             )
         }
 
         adapter.notifyDataSetChanged()
-        statsText.text = "共 ${shownVideos.size} 个视频"
     }
 
-    private fun openPlayer(index: Int, randomMode: Boolean) {
-        if (allVideos.isEmpty()) return
-        if (index !in allVideos.indices) return
-
-        val uris = ArrayList<String>()
-        val titles = ArrayList<String>()
-
-        allVideos.forEach {
-            uris.add(it.uri.toString())
-            titles.add(it.name)
-        }
-
-        val intent = Intent(this, PlayerActivity::class.java).apply {
-            putStringArrayListExtra("uris", uris)
-            putStringArrayListExtra("titles", titles)
-            putExtra("index", index)
-            putExtra("randomMode", randomMode)
-        }
-
-        startActivity(intent)
-    }
-
-    private fun openRandomPlayer() {
+    private fun playRandom() {
         if (allVideos.isEmpty()) {
             Toast.makeText(
                 this,
-                "还没有扫描到视频",
+                "没有可播放的视频",
                 Toast.LENGTH_SHORT
             ).show()
             return
         }
 
-        val idx = Random.nextInt(allVideos.size)
-        openPlayer(idx, true)
+        openPlayer(allVideos.indices.random(), true)
     }
 
-    private fun openMiniWindow(item: VideoItem) {
-        if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(
-                this,
-                "请先允许“显示在其他应用上层”权限",
-                Toast.LENGTH_LONG
-            ).show()
+    private fun openPlayer(index: Int, randomMode: Boolean) {
+        if (index !in allVideos.indices) return
 
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-            )
-            return
-        }
+        val intent = Intent(this, PlayerActivity::class.java)
 
-        val svc = Intent(this, FloatingPlayerService::class.java).apply {
-            putExtra("uri", item.uri.toString())
-            putExtra("title", item.name)
-        }
+        intent.putParcelableArrayListExtra(
+            "uris",
+            ArrayList(allVideos.map { it.uri })
+        )
 
-        startService(svc)
+        intent.putStringArrayListExtra(
+            "titles",
+            ArrayList(allVideos.map { it.name })
+        )
+
+        intent.putExtra("index", index)
+        intent.putExtra("randomMode", randomMode)
+
+        startActivity(intent)
     }
 
+    // 缩略图：先尝试系统接口，失败后提取视频帧
     private fun loadThumb(uri: Uri, path: String): Bitmap? {
-        return try {
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                contentResolver.loadThumbnail(
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val bitmap = contentResolver.loadThumbnail(
                     uri,
                     Size(480, 270),
                     null
                 )
-            } else {
-                null
+
+                if (bitmap != null) return bitmap
+            } catch (_: Exception) {
             }
-        } catch (e: Exception) {
+        }
+
+        val retriever = MediaMetadataRetriever()
+
+        return try {
+            retriever.setDataSource(this, uri)
+
+            retriever.getFrameAtTime(
+                1_000_000L,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            ) ?: retriever.getFrameAtTime(
+                0L,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            )
+        } catch (_: Exception) {
             null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
-    private fun makePlaceholder(): GradientDrawable {
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(
-                Color.parseColor("#ff69b4"),
-                Color.parseColor("#ba55d3"),
-                Color.parseColor("#1a0f1f")
-            )
-        )
-    }
+    private inner class VideoAdapter :
+        RecyclerView.Adapter<VideoAdapter.VideoHolder>() {
 
-    private fun formatDuration(ms: Long): String {
-        val sec = ms / 1000
-        return "%d:%02d".format(sec / 60, sec % 60)
-    }
+        inner class VideoHolder(itemView: View) :
+            RecyclerView.ViewHolder(itemView) {
 
-    private fun formatSize(bytes: Long): String {
-        return "%.1f MB".format(bytes / (1024.0 * 1024.0))
-    }
+            val thumb: ImageView =
+                itemView.findViewById(1001)
 
-    inner class VideoAdapter :
-        RecyclerView.Adapter<VideoAdapter.VH>() {
-
-        inner class VH(val card: LinearLayout) :
-            RecyclerView.ViewHolder(card) {
-
-            val thumb = ImageView(this@MainActivity)
-            val durationBadge = TextView(this@MainActivity)
-            val sizeText = TextView(this@MainActivity)
-            val miniBtn = TextView(this@MainActivity)
+            val title: TextView =
+                itemView.findViewById(1002)
         }
 
         override fun onCreateViewHolder(
             parent: ViewGroup,
             viewType: Int
-        ): VH {
+        ): VideoHolder {
 
-            val card = LinearLayout(this@MainActivity).apply {
+            val container = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#17171c"))
-                    cornerRadius = dp(16).toFloat()
-                    setStroke(dp(1), Color.parseColor("#2a1e2e"))
-                }
-
-                clipToOutline = true
+                setPadding(6, 6, 6, 12)
+                setBackgroundColor(0xFF241B31.toInt())
             }
 
-            val lp = RecyclerView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                setMargins(dp(6), dp(6), dp(6), dp(6))
-            }
-
-            card.layoutParams = lp
-
-            val vh = VH(card)
-
-            val thumbWrapper = FrameLayout(this@MainActivity).apply {
+            val thumb = ImageView(this@MainActivity).apply {
+                id = 1001
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(190)
+                    150
                 )
-            }
-
-            vh.thumb.apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                setBackgroundColor(Color.parseColor("#0d0d12"))
+                setBackgroundColor(0xFF393044.toInt())
             }
 
-            thumbWrapper.addView(vh.thumb)
-
-            vh.durationBadge.apply {
-                textSize = 11f
-                setTextColor(Color.WHITE)
-
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#cc0a080e"))
-                    cornerRadius = dp(4).toFloat()
-                }
-
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM or Gravity.END
-                ).apply {
-                    setMargins(0, 0, dp(8), dp(8))
-                }
-            }
-
-            thumbWrapper.addView(vh.durationBadge)
-
-            vh.miniBtn.apply {
-                text = "🪟"
+            val title = TextView(this@MainActivity).apply {
+                id = 1002
+                setTextColor(0xFFFFFFFF.toInt())
                 textSize = 13f
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#ffb6c1"))
-
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#cc1e1a22"))
-                    setStroke(dp(1), Color.parseColor("#ff69b4"))
-                    cornerRadius = dp(14).toFloat()
-                }
-
-                layoutParams = FrameLayout.LayoutParams(
-                    dp(30),
-                    dp(30),
-                    Gravity.TOP or Gravity.END
-                ).apply {
-                    setMargins(0, dp(8), dp(8), 0)
-                }
+                maxLines = 2
+                setPadding(6, 8, 6, 4)
             }
 
-            thumbWrapper.addView(vh.miniBtn)
-            card.addView(thumbWrapper)
+            container.addView(thumb)
+            container.addView(title)
 
-            val info = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(10), dp(10))
-            }
-
-            vh.sizeText.apply {
-                textSize = 12f
-                setTextColor(Color.parseColor("#b9a7c9"))
-            }
-
-            info.addView(
-                vh.sizeText,
-                LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1f
-                )
-            )
-
-            val tag = TextView(this@MainActivity).apply {
-                text = "● MP4"
-                textSize = 11f
-                setTextColor(Color.parseColor("#ba55d3"))
-            }
-
-            info.addView(tag)
-            card.addView(info)
-
-            return vh
+            return VideoHolder(container)
         }
 
-        override fun onBindViewHolder(holder: VH, position: Int) {
+        override fun getItemCount(): Int = shownVideos.size
+
+        override fun onBindViewHolder(
+            holder: VideoHolder,
+            position: Int
+        ) {
             val item = shownVideos[position]
-
-            holder.durationBadge.text = formatDuration(item.durationMs)
-            holder.sizeText.text = formatSize(item.sizeBytes)
-
             val key = item.uri.toString()
+
+            holder.title.text = item.name
+            holder.thumb.tag = key
+            holder.thumb.setImageDrawable(null)
+
             val cached = thumbCache.get(key)
 
             if (cached != null) {
                 holder.thumb.setImageBitmap(cached)
-                holder.thumb.tag = null
             } else {
-                holder.thumb.setImageDrawable(makePlaceholder())
-                holder.thumb.tag = key
-
                 executor.execute {
-                    val bmp = loadThumb(item.uri, item.path)
+                    val bitmap = loadThumb(item.uri, item.path)
 
-                    if (bmp != null) {
-                        thumbCache.put(key, bmp)
+                    if (bitmap != null) {
+                        thumbCache.put(key, bitmap)
+                    }
 
-                        mainHandler.post {
-                            if (holder.thumb.tag == key) {
-                                holder.thumb.setImageBitmap(bmp)
-                            }
+                    mainHandler.post {
+                        if (holder.thumb.tag == key && bitmap != null) {
+                            holder.thumb.setImageBitmap(bitmap)
                         }
                     }
                 }
             }
 
-            holder.card.setOnClickListener {
+            holder.itemView.setOnClickListener {
                 val actualIndex = allVideos.indexOf(item)
+
                 if (actualIndex >= 0) {
                     openPlayer(actualIndex, false)
                 }
             }
-
-            holder.miniBtn.setOnClickListener {
-                openMiniWindow(item)
-            }
         }
-
-        override fun getItemCount(): Int = shownVideos.size
     }
 
     override fun onDestroy() {
@@ -714,4 +496,5 @@ class MainActivity : Activity() {
         executor.shutdown()
     }
 }
+
 
