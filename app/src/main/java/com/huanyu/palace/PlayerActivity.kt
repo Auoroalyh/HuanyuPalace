@@ -1,4 +1,5 @@
 
+
 package com.huanyu.palace
 
 import android.app.Activity
@@ -32,10 +33,15 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var tvTotalTime: TextView
     private lateinit var seekBar: SeekBar
 
+    private lateinit var topBar: View
+    private lateinit var sideBar: View
+    private lateinit var bottomPanel: View
+
     private var mp: MediaPlayer? = null
     private var surfaceReady = false
     private var prepared = false
     private var userSeeking = false
+    private var controlsVisible = true
 
     private var uris: ArrayList<String> = arrayListOf()
     private var titles: ArrayList<String> = arrayListOf()
@@ -46,6 +52,19 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
     private var muted = false
 
     private val handler = Handler(Looper.getMainLooper())
+
+    private val autoHideRunnable = Runnable {
+        val player = mp
+
+        if (prepared && player != null) {
+            try {
+                if (player.isPlaying) {
+                    setControlsVisible(false)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     private val progressRunnable = object : Runnable {
         override fun run() {
@@ -117,6 +136,9 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
                     it.start()
                     tvPlayPause.text = "⏸"
 
+                    setControlsVisible(true)
+                    scheduleAutoHide()
+
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
@@ -129,6 +151,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
             setOnErrorListener { _, _, _ ->
                 prepared = false
                 tvPlayPause.text = "▶"
+                setControlsVisible(true)
                 true
             }
 
@@ -162,23 +185,32 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
         surfaceView.holder.addCallback(this)
         root.addView(surfaceView)
 
-        // Video gestures: tap to pause, swipe up/down to switch videos.
+        // Tap video to show/hide controls.
+        // Swipe up/down to switch videos.
         var downY = 0f
+        var downX = 0f
 
         surfaceView.setOnTouchListener { _, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downY = ev.y
+                    downX = ev.x
                     true
                 }
 
                 MotionEvent.ACTION_UP -> {
                     val dy = ev.y - downY
+                    val dx = ev.x - downX
 
                     when {
                         dy < -dp(80) -> nextRandom()
                         dy > dp(80) -> prevRandom()
-                        else -> togglePlayPause()
+                        kotlin.math.abs(dx) > dp(80) -> {
+                            toggleControlsManually()
+                        }
+                        else -> {
+                            toggleControlsManually()
+                        }
                     }
 
                     true
@@ -188,7 +220,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
             }
         }
 
-        val topBar = FrameLayout(this)
+        topBar = FrameLayout(this)
 
         tvTitle = TextView(this).apply {
             textSize = 15f
@@ -198,7 +230,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
 
-        topBar.addView(
+        (topBar as FrameLayout).addView(
             tvTitle,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -221,7 +253,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
             }
         }
 
-        topBar.addView(tvCounter)
+        (topBar as FrameLayout).addView(tvCounter)
 
         root.addView(
             topBar,
@@ -232,20 +264,25 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
-        // Right-side buttons.
-        val sideBar = LinearLayout(this).apply {
+        sideBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
 
-        sideBar.addView(makeButton("↑") { prevRandom() })
-        sideBar.addView(makeButton("↓") { nextRandom() })
+        (sideBar as LinearLayout).addView(
+            makeButton("↑") { prevRandom() }
+        )
+
+        (sideBar as LinearLayout).addView(
+            makeButton("↓") { nextRandom() }
+        )
 
         tvMute = makeButton("🔊") {
             toggleMute()
+            scheduleAutoHide()
         }
 
-        sideBar.addView(tvMute)
+        (sideBar as LinearLayout).addView(tvMute)
 
         root.addView(
             sideBar,
@@ -258,8 +295,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
             }
         )
 
-        // Bottom playback control panel.
-        val bottomPanel = LinearLayout(this).apply {
+        bottomPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(18))
             background = GradientDrawable(
@@ -269,6 +305,11 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
                     Color.parseColor("#E6100D14")
                 )
             )
+
+            setOnTouchListener { _, _ ->
+                scheduleAutoHide()
+                false
+            }
         }
 
         val timeRow = LinearLayout(this).apply {
@@ -300,7 +341,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
 
         timeRow.addView(tvTotalTime)
 
-        bottomPanel.addView(timeRow)
+        (bottomPanel as LinearLayout).addView(timeRow)
 
         seekBar = SeekBar(this).apply {
             max = 1000
@@ -326,6 +367,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
 
                 override fun onStartTrackingTouch(bar: SeekBar) {
                     userSeeking = true
+                    showControlsAndSchedule()
                 }
 
                 override fun onProgressChanged(
@@ -363,11 +405,12 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
                     }
 
                     userSeeking = false
+                    scheduleAutoHide()
                 }
             })
         }
 
-        bottomPanel.addView(
+        (bottomPanel as LinearLayout).addView(
             seekBar,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -388,7 +431,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
         buttonRow.addView(tvPlayPause)
 
         val hint = TextView(this).apply {
-            text = "  点击画面暂停 · 上下滑动切换"
+            text = "  点击画面显示/隐藏 · 上下滑动切换"
             textSize = 11f
             setTextColor(Color.parseColor("#c9b7d3"))
             gravity = Gravity.CENTER_VERTICAL
@@ -396,7 +439,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
 
         buttonRow.addView(hint)
 
-        bottomPanel.addView(buttonRow)
+        (bottomPanel as LinearLayout).addView(buttonRow)
 
         root.addView(
             bottomPanel,
@@ -408,6 +451,49 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
         )
 
         setContentView(root)
+    }
+
+    private fun setControlsVisible(visible: Boolean) {
+        controlsVisible = visible
+
+        val visibility =
+            if (visible) View.VISIBLE else View.GONE
+
+        topBar.visibility = visibility
+        sideBar.visibility = visibility
+        bottomPanel.visibility = visibility
+
+        if (!visible) {
+            handler.removeCallbacks(autoHideRunnable)
+        }
+    }
+
+    private fun scheduleAutoHide() {
+        handler.removeCallbacks(autoHideRunnable)
+
+        val player = mp
+
+        if (prepared && player != null) {
+            try {
+                if (player.isPlaying) {
+                    handler.postDelayed(autoHideRunnable, 3000)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun showControlsAndSchedule() {
+        setControlsVisible(true)
+        scheduleAutoHide()
+    }
+
+    private fun toggleControlsManually() {
+        if (controlsVisible) {
+            setControlsVisible(false)
+        } else {
+            showControlsAndSchedule()
+        }
     }
 
     private fun roundedBackground(
@@ -446,6 +532,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
 
             setOnClickListener {
                 onClick()
+                scheduleAutoHide()
             }
         }
     }
@@ -498,10 +585,14 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
         prepared = false
         userSeeking = false
 
+        handler.removeCallbacks(autoHideRunnable)
+
         seekBar.progress = 0
         tvCurrentTime.text = "00:00"
         tvTotalTime.text = "00:00"
         tvPlayPause.text = "▶"
+
+        setControlsVisible(true)
 
         val player = mp ?: return
 
@@ -563,10 +654,17 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
             if (player.isPlaying) {
                 player.pause()
                 tvPlayPause.text = "▶"
+
+                handler.removeCallbacks(autoHideRunnable)
+                setControlsVisible(true)
+
             } else {
                 player.start()
                 tvPlayPause.text = "⏸"
+
+                showControlsAndSchedule()
             }
+
         } catch (_: Exception) {
         }
     }
@@ -629,6 +727,7 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         handler.removeCallbacks(progressRunnable)
+        handler.removeCallbacks(autoHideRunnable)
 
         prepared = false
 
@@ -642,3 +741,4 @@ class PlayerActivity : Activity(), SurfaceHolder.Callback {
         super.onDestroy()
     }
 }
+
